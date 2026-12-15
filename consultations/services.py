@@ -11,6 +11,7 @@ Every write happens inside a transaction that holds a row lock on the session
 request for the same session run one after another, never interleaved.
 """
 
+import logging
 import math
 
 from django.conf import settings
@@ -24,6 +25,8 @@ from wallet.services import debit, wallet_for
 
 from .models import ConsultationSession as Session
 from .models import SessionCharge, SessionEvent
+
+logger = logging.getLogger(__name__)
 
 S = Session.Status
 Actor = Session.Actor
@@ -63,7 +66,8 @@ def _finish(session, now, ended_by, reason):
     session.ended_at = now
     session.ended_by = ended_by
     session.end_reason = reason
-    session.talk_seconds = int((now - session.started_at).total_seconds())
+    # max: "end" can reach a server whose clock is slightly behind the one that started the session.
+    session.talk_seconds = max(0, int((now - session.started_at).total_seconds()))
 
 
 def minutes_started(session, now):
@@ -194,23 +198,23 @@ def cancel(pk, actor):
     return session
 
 
+@transaction.atomic
 def bill(pk):
     """The periodic billing operation. Idempotent: running it again for the same minute charges nothing."""
     now = timezone.now()
-    try:
-        with transaction.atomic():
-            session = _locked(pk)
-            if session.status == S.IN_PROGRESS:
-                _bill(session, now)
-                session.save()
-    except IntegrityError:
-        pass  # a concurrent billing run charged these minutes first and ours rolled back
-    return Session.objects.get(pk=pk)
+    session = _locked(pk)
+    if session.status == S.IN_PROGRESS:
+        _bill(session, now)
+        session.save()
+    return session
 
 
 def bill_all_active():
     """Bill every in-progress session. Returns how many were checked."""
     ids = list(Session.objects.filter(status=S.IN_PROGRESS).values_list("pk", flat=True))
     for pk in ids:
-        bill(pk)
+        try:
+            bill(pk)
+        except Exception:  # one broken session must not stop billing for everyone else
+            logger.exception("Billing session %s failed", pk)
     return len(ids)
