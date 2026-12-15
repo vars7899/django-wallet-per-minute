@@ -86,5 +86,6 @@ MIN_START_MINUTES = 5
 # Shared secret the (mock) payment gateway sends with recharge callbacks.
 RECHARGE_WEBHOOK_SECRET = os.environ.get("RECHARGE_WEBHOOK_SECRET", "dev-webhook-secret")
 
-if "test" in sys.argv:  # fast hashing keeps the suite quick; never active outside tests
-    PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+if "test" in sys.argv:
+    PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]  # fast, tests only
+    BILLING_MINUTE_SECONDS = 60  # the tests count real minutes, whatever the shell has set
