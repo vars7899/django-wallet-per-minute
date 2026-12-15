@@ -61,7 +61,8 @@ class RechargeFlow(TestCase):
     def test_callback_needs_the_webhook_secret(self):
         ref = self.initiate().data["reference"]
         self.assertEqual(self.callback(ref, "success", headers={}).status_code, 403)
-        self.assertEqual(self.callback(ref, "success", headers={"HTTP_X_WEBHOOK_SECRET": "nope"}).status_code, 403)
+        for wrong in ("nope", "é"):
+            self.assertEqual(self.callback(ref, "success", headers={"HTTP_X_WEBHOOK_SECRET": wrong}).status_code, 403)
         self.assertEqual(self.balance(), "0.00")
 
     def test_unknown_reference(self):

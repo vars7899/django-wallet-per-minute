@@ -32,6 +32,10 @@ class Auth(TestCase):
         bad = self.client.post("/api/auth/login/", {"username": "asha", "password": "wrong"}, format="json")
         self.assertEqual((ok.status_code, bad.status_code), (200, 401))
 
+    def test_malformed_login_is_a_400(self):
+        for body in ([], {}, {"username": "asha"}, {"username": {"a": 1}, "password": "x"}):
+            self.assertEqual(self.client.post("/api/auth/login/", body, format="json").status_code, 400, body)
+
     def test_providers_list_shows_minimum_to_start(self):
         self.register(username="dr_rao", role="PROVIDER", rate_per_minute="50")
         token = self.register(username="asha", role="USER").data["token"]

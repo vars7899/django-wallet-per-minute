@@ -25,6 +25,11 @@ class RateSerializer(serializers.ModelSerializer):
         fields = ["rate_per_minute"]
 
 
+class LoginSerializer(serializers.Serializer):
+    username = serializers.CharField()
+    password = serializers.CharField(trim_whitespace=False)
+
+
 class RegisterSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True, min_length=8)
     rate_per_minute = serializers.DecimalField(

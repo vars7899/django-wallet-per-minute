@@ -44,7 +44,7 @@ class TransactionList(generics.ListAPIView):
 def recharge_callback(request):
     """Mock payment-gateway webhook. Authenticated by the X-Webhook-Secret header, not a user token."""
     secret = request.headers.get("X-Webhook-Secret", "")
-    if not hmac.compare_digest(secret, settings.RECHARGE_WEBHOOK_SECRET):
+    if not hmac.compare_digest(secret.encode(), settings.RECHARGE_WEBHOOK_SECRET.encode()):
         raise PermissionDenied("Bad webhook secret.")
     s = RechargeCallbackSerializer(data=request.data)
     s.is_valid(raise_exception=True)

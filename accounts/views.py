@@ -9,7 +9,7 @@ from rest_framework.response import Response
 from wallet.services import wallet_for
 
 from .models import User
-from .serializers import ProviderSerializer, RateSerializer, RegisterSerializer, UserSerializer
+from .serializers import LoginSerializer, ProviderSerializer, RateSerializer, RegisterSerializer, UserSerializer
 
 
 def _token_response(user, http_status=status.HTTP_200_OK):
@@ -30,7 +30,9 @@ def register(request):
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def login(request):
-    user = authenticate(username=request.data.get("username"), password=request.data.get("password"))
+    s = LoginSerializer(data=request.data)
+    s.is_valid(raise_exception=True)
+    user = authenticate(**s.validated_data)
     if user is None:
         raise AuthenticationFailed("Wrong username or password.")
     return _token_response(user)
