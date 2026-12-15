@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
-from .models import Recharge, Wallet
+from .models import Recharge, Wallet, WalletTransaction
 
 
 class WalletSerializer(serializers.ModelSerializer):
@@ -20,6 +20,12 @@ class RechargeSerializer(serializers.ModelSerializer):
         model = Recharge
         fields = ["id", "reference", "amount", "status", "created_at", "completed_at", "callback_count"]
         read_only_fields = ["reference", "status", "created_at", "completed_at", "callback_count"]
+
+
+class WalletTransactionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = WalletTransaction
+        fields = ["id", "kind", "amount", "balance_after", "reference", "created_at"]
 
 
 class RechargeCallbackSerializer(serializers.Serializer):

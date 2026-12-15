@@ -1,12 +1,14 @@
 from decimal import Decimal
 
 from django.conf import settings
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounts.models import User
 
 from .models import Wallet
+from .services import credit
 
 CALLBACK = "/api/wallet/recharges/callback/"
 SECRET = {"HTTP_X_WEBHOOK_SECRET": settings.RECHARGE_WEBHOOK_SECRET}
@@ -81,3 +83,26 @@ class RechargeFlow(TestCase):
         credited = [self.callback(ref, "success").data["credited"] for _ in range(5)]
         self.assertEqual(credited, [True, False, False, False, False])
         self.assertEqual(Wallet.objects.get(user=self.user).balance, Decimal("100"))
+
+    def test_ledger_has_one_row_per_credit(self):
+        ref = self.initiate("100").data["reference"]
+        for _ in range(3):
+            self.callback(ref, "success")
+        self.callback(self.initiate("50").data["reference"], "failed")
+
+        rows = self.client.get("/api/wallet/transactions/").data["results"]
+
+        self.assertEqual(
+            [(r["kind"], r["amount"], r["balance_after"], r["reference"]) for r in rows],
+            [("recharge", "100.00", "100.00", ref)],
+        )
+        other = APIClient()
+        other.force_authenticate(User.objects.create_user("ravi", password="pw-12345678"))
+        self.assertEqual(other.get("/api/wallet/transactions/").data["count"], 0)
+
+    def test_ledger_refuses_the_same_reference_twice(self):
+        ref = self.initiate("100").data["reference"]
+        self.callback(ref, "success")
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            credit(self.user.pk, Decimal("100"), reference=ref)
+        self.assertEqual(self.balance(), "100.00")

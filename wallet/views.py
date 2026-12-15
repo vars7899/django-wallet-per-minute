@@ -8,7 +8,8 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from . import services
-from .serializers import RechargeCallbackSerializer, RechargeSerializer, WalletSerializer
+from .models import WalletTransaction
+from .serializers import RechargeCallbackSerializer, RechargeSerializer, WalletSerializer, WalletTransactionSerializer
 
 
 @api_view(["GET"])
@@ -26,6 +27,15 @@ class RechargeListCreate(generics.ListCreateAPIView):
 
     def perform_create(self, serializer):
         serializer.instance = services.initiate_recharge(self.request.user, serializer.validated_data["amount"])
+
+
+class TransactionList(generics.ListAPIView):
+    """GET: my wallet's ledger, newest first. The balance always equals the sum of these amounts."""
+
+    serializer_class = WalletTransactionSerializer
+
+    def get_queryset(self):
+        return WalletTransaction.objects.filter(wallet__user=self.request.user)
 
 
 @api_view(["POST"])

@@ -7,12 +7,14 @@ from unittest import mock, skipUnless
 from django.conf import settings
 from django.core.management import call_command
 from django.db import IntegrityError, connection, transaction
+from django.db.models import Sum
 from django.test import TestCase, TransactionTestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.models import User
-from wallet.models import Recharge, Wallet
+from wallet.models import Recharge, Wallet, WalletTransaction
 from wallet.services import handle_recharge_callback
 
 from . import services
@@ -59,6 +61,12 @@ class BillingTestCase(TestCase):
 
     def balance(self, user=None):
         return Wallet.objects.get(user=user or self.user).balance
+
+    def ledger(self, user=None):
+        """(kind, amount, balance_after) oldest first, after checking the rows add up to the balance."""
+        wallet = Wallet.objects.get(user=user or self.user)
+        self.assertEqual(wallet.transactions.aggregate(total=Sum("amount"))["total"] or 0, wallet.balance)
+        return [(t.kind, t.amount, t.balance_after) for t in wallet.transactions.order_by("id")]
 
     def act(self, client, session_id, action):
         return client.post(f"/api/sessions/{session_id}/{action}/", format="json")
@@ -117,6 +125,11 @@ class RequiredScenarios(BillingTestCase):
         self.assertEqual(r.data["talk_seconds"], MINUTE + 46)
         self.assertEqual(self.balance(), Decimal("400"))
         self.assertEqual([c["minute"] for c in r.data["charges"]], [1, 2])
+        self.assertEqual(self.ledger(), [
+            ("recharge", Decimal("500"), Decimal("500")),
+            ("session_charge", Decimal("-50"), Decimal("450")),
+            ("session_charge", Decimal("-50"), Decimal("400")),
+        ])  # fmt: skip
 
     def test_3_balance_runs_out(self):
         self.recharge(290)  # enough to start; pays 5 minutes and leaves 40
@@ -136,6 +149,7 @@ class RequiredScenarios(BillingTestCase):
         self.assertEqual(r.data["billed_minutes"], 5)
         self.assertEqual(r.data["talk_seconds"], 5 * MINUTE + 1)
         self.assertEqual(self.balance(), Decimal("40"))
+        self.assertEqual(len(self.ledger()), 1 + 5)  # the recharge and 5 minutes; no row for minute 6
 
     def test_4_invalid_transition_returns_400(self):
         self.recharge(500)
@@ -161,6 +175,7 @@ class RequiredScenarios(BillingTestCase):
         self.assertEqual((second.status_code, second.data["credited"]), (200, False))
         self.assertEqual(second.data["callback_count"], 2)
         self.assertEqual(self.balance(), Decimal("300"))
+        self.assertEqual(self.ledger(), [("recharge", Decimal("300"), Decimal("300"))])
 
     def test_6_duplicate_billing_charges_once(self):
         self.recharge(500)
@@ -174,6 +189,7 @@ class RequiredScenarios(BillingTestCase):
         self.assertEqual(r.data["billed_minutes"], 2)
         self.assertEqual(self.balance(), Decimal("400"))
         self.assertEqual(SessionCharge.objects.filter(session_id=session_id).count(), 2)
+        self.assertEqual(len(self.ledger()), 1 + 2)
 
 
 class StateMachine(BillingTestCase):
@@ -363,6 +379,35 @@ class Billing(BillingTestCase):
         self.assertIn("billed 1 active session", out.getvalue())
         self.assertEqual(ConsultationSession.objects.get(pk=session_id).billed_minutes, 2)
 
+    def test_ledger_refuses_to_charge_a_minute_twice(self):
+        self.recharge(500)
+        session_id = self.running_session()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            WalletTransaction.objects.create(
+                wallet=Wallet.objects.get(user=self.user), kind="session_charge", amount=-50,
+                balance_after=400, reference=f"session-{session_id}-minute-1",
+            )  # fmt: skip
+
+
+class Scale(BillingTestCase):
+    def finished_session(self):
+        session_id = self.running_session()
+        self.advance(MINUTE + 1)
+        self.act(self.as_user, session_id, "end")
+
+    def queries_to_list_sessions(self):
+        with CaptureQueriesContext(connection) as ctx:
+            self.assertEqual(self.as_user.get("/api/sessions/").status_code, 200)
+        return len(ctx)
+
+    def test_session_list_queries_do_not_grow_with_sessions(self):
+        self.recharge(5000)
+        self.finished_session()
+        one = self.queries_to_list_sessions()
+        for _ in range(5):
+            self.finished_session()
+        self.assertEqual(self.queries_to_list_sessions(), one)  # no N+1 on events, charges or users
+
 
 @skipUnless(connection.vendor == "postgresql", "needs real row locks; run the suite with POSTGRES_DB set")
 class Concurrency(TransactionTestCase):
@@ -401,6 +446,7 @@ class Concurrency(TransactionTestCase):
         self.assertEqual(session.billed_minutes, 2)
         self.assertEqual(Wallet.objects.get(user=user).balance, Decimal("400"))
         self.assertEqual(SessionCharge.objects.filter(session=session).count(), 1)
+        self.assertEqual(WalletTransaction.objects.filter(kind="session_charge").count(), 1)
 
     def test_parallel_duplicate_callbacks_credit_once(self):
         user = User.objects.create_user("asha", password="pw-12345678")
@@ -410,3 +456,4 @@ class Concurrency(TransactionTestCase):
 
         self.assertEqual(Wallet.objects.get(user=user).balance, Decimal("300"))
         self.assertEqual(Recharge.objects.get(pk=recharge.pk).callback_count, self.THREADS)
+        self.assertEqual(WalletTransaction.objects.filter(reference=recharge.reference).count(), 1)

@@ -5,21 +5,39 @@ from rest_framework.exceptions import NotFound
 
 from config.errors import BusinessRuleError
 
-from .models import Recharge, Wallet
+from .models import Recharge, Wallet, WalletTransaction
 
 
 def wallet_for(user):
     return Wallet.objects.get_or_create(user=user)[0]
 
 
-def debit(user_id, amount):
-    """Take `amount` from the wallet only if the balance covers it. Returns True if it did.
+def _record(user_id, amount, kind, reference):
+    # Our UPDATE holds the wallet row lock until commit, so this read is the balance we just wrote.
+    wallet = Wallet.objects.get(user_id=user_id)
+    return WalletTransaction.objects.create(
+        wallet=wallet, kind=kind, amount=amount, balance_after=wallet.balance, reference=reference
+    )
 
-    This is one conditional UPDATE (`... SET balance = balance - x WHERE balance >= x`),
-    so two concurrent debits can't both pass the check, and the balance can't go
-    negative on any database.
+
+@transaction.atomic
+def debit(user_id, amount, reference, kind=WalletTransaction.Kind.SESSION_CHARGE):
+    """Take `amount` from the wallet only if the balance covers it. Returns the ledger row, or None.
+
+    The check and the subtraction are one conditional UPDATE (`... SET balance = balance - x
+    WHERE balance >= x`), so two concurrent debits can't both pass the check, and the balance
+    can't go negative on any database.
     """
-    return Wallet.objects.filter(user_id=user_id, balance__gte=amount).update(balance=F("balance") - amount) == 1
+    if not Wallet.objects.filter(user_id=user_id, balance__gte=amount).update(balance=F("balance") - amount):
+        return None
+    return _record(user_id, -amount, kind, reference)
+
+
+@transaction.atomic
+def credit(user_id, amount, reference, kind=WalletTransaction.Kind.RECHARGE):
+    Wallet.objects.get_or_create(user_id=user_id)
+    Wallet.objects.filter(user_id=user_id).update(balance=F("balance") + amount)
+    return _record(user_id, amount, kind, reference)
 
 
 def initiate_recharge(user, amount):
@@ -45,8 +63,7 @@ def handle_recharge_callback(reference, status):
         status=status, completed_at=timezone.now()
     )
     if moved and status == Recharge.Status.SUCCESS:
-        wallet_for(recharge.user)
-        Wallet.objects.filter(user_id=recharge.user_id).update(balance=F("balance") + recharge.amount)
+        credit(recharge.user_id, recharge.amount, reference=recharge.reference)
 
     recharge.refresh_from_db()
     if not moved and recharge.status != status:

@@ -40,3 +40,33 @@ class Recharge(models.Model):
     class Meta:
         ordering = ["-created_at", "-id"]
         constraints = [models.CheckConstraint(name="recharge_amount_positive", condition=Q(amount__gt=0))]
+
+
+class WalletTransaction(models.Model):
+    """Append-only ledger: one row per balance change, written in the same DB transaction.
+
+    A wallet's balance always equals the sum of its rows' amounts. `reference` is unique,
+    so the ledger itself refuses to credit a recharge twice or charge a minute twice.
+    """
+
+    class Kind(models.TextChoices):
+        RECHARGE = "recharge", "Recharge"
+        SESSION_CHARGE = "session_charge", "Session charge"
+
+    wallet = models.ForeignKey(Wallet, on_delete=models.PROTECT, related_name="transactions")
+    kind = models.CharField(max_length=16, choices=Kind.choices)
+    amount = models.DecimalField(max_digits=12, decimal_places=2)  # + credit, - debit
+    balance_after = models.DecimalField(max_digits=12, decimal_places=2)
+    reference = models.CharField(max_length=64, unique=True)  # rch_… or session-<id>-minute-<n>
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        indexes = [models.Index(fields=["wallet", "-created_at"], name="wallet_tx_by_wallet_time")]
+        constraints = [
+            models.CheckConstraint(
+                name="wallet_tx_sign_matches_kind",
+                condition=Q(kind="recharge", amount__gt=0) | Q(kind="session_charge", amount__lt=0),
+            ),
+            models.CheckConstraint(name="wallet_tx_balance_after_non_negative", condition=Q(balance_after__gte=0)),
+        ]

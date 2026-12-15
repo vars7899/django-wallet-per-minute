@@ -77,11 +77,11 @@ def _bill(session, now):
     due = minutes_started(session, now)
     while session.billed_minutes < due:
         minute = session.billed_minutes + 1
-        if not debit(session.user_id, session.rate_per_minute):
+        if not debit(session.user_id, session.rate_per_minute, reference=f"session-{session.pk}-minute-{minute}"):
             _finish(session, now, Actor.SYSTEM, Session.EndReason.INSUFFICIENT_BALANCE)
             return
-        # If this minute was somehow charged already, the unique (session, minute)
-        # constraint raises and the whole transaction, debit included, rolls back.
+        # If this minute was somehow charged already, the unique ledger reference and the
+        # unique (session, minute) charge raise, and the whole transaction, debit included, rolls back.
         SessionCharge.objects.create(session=session, minute=minute, amount=session.rate_per_minute, charged_at=now)
         session.billed_minutes = minute
         session.amount_billed += session.rate_per_minute
