@@ -58,13 +58,15 @@ python manage.py bill_sessions --every 5
 | `DEMO_MODE` | on with debug, off without | Lets the demo page send the gateway callback itself, which puts the webhook secret in the page. Play money only |
 | `DJANGO_SECRET_KEY`, `DJANGO_DEBUG`, `DJANGO_ALLOWED_HOSTS` | dev values | Standard Django settings |
 
+With `DJANGO_DEBUG=0` the app refuses to start until `DJANGO_SECRET_KEY` and `RECHARGE_WEBHOOK_SECRET` are set.
+
 ## Tests
 
 ```bash
 python manage.py test
 ```
 
-There are 50 tests. Two of them start 8 threads at once against the same minute and the same callback. They need real row locks, so they run only on PostgreSQL and are skipped on SQLite. I ran the whole suite on both databases.
+There are 55 tests. Three of them run threads against each other: 8 billing runs for the same minute, 8 copies of the same callback, and an "end" that arrives during a billing run. They are there to check the row locks, which SQLite doesn't have, so they run only on PostgreSQL. I ran the whole suite on both databases.
 
 The six required scenarios are in `consultations/tests.py`, class `RequiredScenarios`:
 
@@ -77,7 +79,7 @@ The six required scenarios are in `consultations/tests.py`, class `RequiredScena
 | 5. Duplicate recharge callback credits once | `test_5_duplicate_recharge_callback_credits_once` |
 | 6. Duplicate billing for the same minute charges once | `test_6_duplicate_billing_charges_once` |
 
-Other tests cover every invalid transition, role checks (403) and visibility (404), the provider declining and the user reassigning, the rate staying fixed after start, catch-up after missed billing runs, settling the started minute on end, the database constraints themselves, the wallet ledger adding up to the balance, webhook authentication, conflicting callbacks, input validation, the `bill_sessions` command, and a query-count check that fails if the session list turns into N+1 queries.
+Other tests cover every action from every state that forbids it, role checks (403) and visibility (404), the provider declining and the user reassigning, the rate staying fixed after start, catch-up after missed billing runs, fractional rates, one broken session not stopping the billing run, settling the started minute on end, the database constraints themselves, the wallet ledger adding up to the balance, webhook authentication, conflicting callbacks, input validation, the `bill_sessions` command, and a query-count check that fails if the session list turns into N+1 queries.
 
 Tests control time by patching `django.utils.timezone.now`, so a 5-minute session takes milliseconds.
 
@@ -228,7 +230,7 @@ erDiagram
 
 **The state machine is a table.** `ConsultationSession.TRANSITIONS` maps each status to the statuses it may move to. One method, `check_transition`, enforces it and raises a 400 that names the current state and the allowed next states. Every move writes a `SessionEvent` row, so each session keeps an audit trail of who did what and when. Role checks run before state checks: the wrong role gets 403, and a stranger gets 404 because sessions are filtered to their participants.
 
-**Billing is prepaid, per started minute.** Minute 1 is charged when the session starts. After that, minute N is charged as soon as it begins: the minutes due are `max(1, ceil(elapsed / 60))`. I chose this over billing finished minutes because "the wallet can't cover the next minute" then becomes one check at the moment that minute starts. If it fails, the session ends right there and the user has never used a minute they didn't pay for. The cost is that a partial minute counts as a full one: Rs 50/min for exactly 3:00 is Rs 150, as in the brief, and 3:20 is Rs 200. That matches how per-minute consultation apps usually bill.
+**Billing is prepaid, per started minute.** Minute 1 is charged when the session starts. After that, minute N is charged as soon as it begins: the minutes due are `max(1, ceil(elapsed / 60))`. I chose this over billing finished minutes because "the wallet can't cover the next minute" then becomes one check at the moment that minute starts. If it fails, the session ends right there, so unpaid talk is limited to the gap between two billing runs. The cost is that a partial minute counts as a full one: Rs 50/min for exactly 3:00 is Rs 150, as in the brief, and 3:20 is Rs 200. That matches how per-minute consultation apps usually bill.
 
 **The wallet can't go negative.** A debit is a single conditional UPDATE: `SET balance = balance - x WHERE balance >= x`. If it changes no row, the debit didn't happen, and two concurrent debits can't both pass the check. A `CHECK (balance >= 0)` constraint on the table backs this up.
 
@@ -243,19 +245,19 @@ If anything got past the first two, an insert fails and the whole transaction, d
 
 The Postgres-only concurrency test fires 8 threads at the same minute and checks that exactly one charge lands.
 
-**Recharge callbacks are idempotent through compare-and-set.** The callback runs `UPDATE recharge SET status = 'success' WHERE reference = ? AND status = 'pending'`. Only the call that actually changes the row credits the wallet, so repeated or concurrent "success" callbacks credit once. The ledger backs this up: its row for a recharge uses the recharge's reference, which is unique. A repeat of the same final status returns 200 with `credited: false`, so a real gateway would stop retrying. A conflicting one, such as `success` after `failed`, returns 400. `callback_count` records how many callbacks arrived. The webhook is authenticated with a shared secret header, compared in constant time.
+**Recharge callbacks are idempotent through compare-and-set.** The callback runs `UPDATE recharge SET status = 'success' WHERE reference = ? AND status = 'pending'`. Only the call that actually changes the row credits the wallet, so repeated or concurrent "success" callbacks credit once. The ledger backs this up: its row for a recharge uses the recharge's reference, which is unique. A repeat of the same final status returns 200 with `credited: false`, so a real gateway would stop retrying. A conflicting one, such as `success` after `failed`, returns 400. `callback_count` counts the accepted callbacks, repeats included. A rejected, conflicting one rolls back and isn't counted. The webhook is authenticated with a shared secret header, compared in constant time.
 
 **Insufficient balance.** Starting needs `5 × rate`, checked against the provider's current rate. That rate is then copied onto the session and never read from the provider again, so later rate changes don't touch a running session. When billing finds it can't pay the next minute, the session moves to `completed` with `ended_by = system` and `end_reason = insufficient_balance`. It stores `talk_seconds` (actual time from start to end) next to `billed_minutes` and `amount_billed`. The wallet keeps whatever it couldn't spend: Rs 40 in the brief's example.
 
 **One running session per user.** `start` checks for another `in_progress` session before it checks the balance, because topping up wouldn't help. A partial unique index (`UNIQUE(user) WHERE status = 'in_progress'`) backs that check up if two start requests race.
 
-**Billing runs synchronously, as the brief allows.** The `bill` endpoint and `bill_sessions --every N` both call the same idempotent function. In production the same `bill_all_active()` call would run from Celery beat or cron. The known limit: time between a minute starting and the next billing run is talk the user hasn't paid for yet. With runs every few seconds that is a few seconds, and the next run (or `end`) still charges that minute.
+**Billing runs synchronously, as the brief allows.** The `bill` endpoint and `bill_sessions --every N` both call the same idempotent function. In production the same `bill_all_active()` call would run from Celery beat or cron. The known limit: time between a minute starting and the next billing run is talk the user hasn't paid for yet. With runs every few seconds that is a few seconds, and the next run (or `end`) charges the missed minutes as far as the wallet goes. If billing stops for half an hour and the wallet only covers five minutes, the rest of that talk is never paid for, so the billing worker needs monitoring. If one session fails to bill, the error is logged and the run carries on with the others.
 
 **Every balance change is in a ledger.** `WalletTransaction` is append-only. Each credit (a successful recharge) and each debit (a billed minute) writes one row, in the same database transaction as the balance update. The row stores the signed amount, the balance right after the change, and a unique reference. So a wallet's balance always equals the sum of its rows, and any balance can be explained line by line from `GET /api/wallet/transactions/`. The balance column stays as the fast path that the conditional UPDATE guards. The ledger is the audit trail and the source for reconciliation. Check constraints keep credits positive, debits negative and `balance_after` non-negative.
 
 **Small choices.**
 - I used a custom user model with a `role` field rather than a separate profile table: one row per person, one place to check the role.
-- Amounts are `Decimal` with 2 places everywhere. There are no floats.
+- Amounts are `Decimal` with 2 places. SQLite stores decimals as floats, so every balance update is rounded to 2 places in the same UPDATE. PostgreSQL keeps exact decimals.
 - SQLite runs in `IMMEDIATE` transaction mode. With the default deferred mode, two requests that both read and then write (say two duplicate callbacks) can fail with "database is locked" instead of waiting. Postgres doesn't need this.
 
 **Not built.** Refunds, provider payouts and platform commission, expiring unanswered requests, a limit on concurrent sessions per provider, HMAC-signed webhooks, and rate limiting. Each fits into the existing services without changing the design.
@@ -300,7 +302,7 @@ web/             demo UI (template, JS, CSS)
 
 `render.yaml` describes one free web service and one free PostgreSQL database. In the Render dashboard choose New > Blueprint, pick this repository and apply. The build installs the requirements, collects static files, migrates and seeds the demo accounts, and gunicorn serves the app. Both secrets are generated by Render.
 
-The blueprint turns `DEMO_MODE` on and uses 10-second billing minutes. Free plans have no background worker, so sessions are billed by the open demo page or the API, and minutes missed in between are caught up on the next billing call. With a paid worker, run `python manage.py bill_sessions --every 5`.
+The blueprint turns `DEMO_MODE` on and uses 10-second billing minutes. Free plans have no background worker, so sessions are billed by the open demo page or the API, and minutes missed in between are charged on the next billing call, as far as the wallet goes. With a paid worker, run `python manage.py bill_sessions --every 5`.
 
 ## AI usage
 
