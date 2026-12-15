@@ -9,10 +9,11 @@ class Auth(TestCase):
     def register(self, **data):
         return self.client.post("/api/auth/register/", {"password": "pw-12345678", **data}, format="json")
 
-    def test_register_user_gets_token(self):
+    def test_register_user_gets_token_and_wallet(self):
         r = self.register(username="asha", role="USER")
         self.assertEqual(r.status_code, 201, r.data)
         self.client.credentials(HTTP_AUTHORIZATION="Token " + r.data["token"])
+        self.assertEqual(self.client.get("/api/wallet/").data["balance"], "0.00")
         self.assertEqual(self.client.get("/api/auth/me/").data["role"], "USER")
 
     def test_provider_needs_a_rate(self):

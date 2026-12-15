@@ -6,6 +6,8 @@ from rest_framework.exceptions import AuthenticationFailed, PermissionDenied
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
+from wallet.services import wallet_for
+
 from .models import User
 from .serializers import ProviderSerializer, RateSerializer, RegisterSerializer, UserSerializer
 
@@ -21,6 +23,7 @@ def register(request):
     s = RegisterSerializer(data=request.data)
     s.is_valid(raise_exception=True)
     user = s.save()
+    wallet_for(user)
     return _token_response(user, status.HTTP_201_CREATED)
 
 
