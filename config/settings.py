@@ -16,6 +16,7 @@ INSTALLED_APPS = [
     "rest_framework.authtoken",
     "accounts",
     "wallet",
+    "consultations",
 ]
 
 MIDDLEWARE = [
