@@ -13,8 +13,7 @@ router.register("sessions", SessionViewSet, basename="session")
 demo_config = {
     "billingMinuteSeconds": settings.BILLING_MINUTE_SECONDS,
     "minStartMinutes": settings.MIN_START_MINUTES,
-    # The demo page plays the payment gateway, so it needs the dev secret. Never sent outside DEBUG.
-    "webhookSecret": settings.RECHARGE_WEBHOOK_SECRET if settings.DEBUG else "",
+    "webhookSecret": settings.RECHARGE_WEBHOOK_SECRET if settings.DEMO_MODE else "",
 }
 
 urlpatterns = [

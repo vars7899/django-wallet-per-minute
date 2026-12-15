@@ -1,0 +1,42 @@
+# Render Blueprint: one free web service and one free PostgreSQL database.
+databases:
+  - name: wallet-billing-db
+    plan: free
+    region: singapore
+    ipAllowList: [] # only reachable from Render's private network
+
+services:
+  - type: web
+    name: wallet-billing
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: >-
+      pip install -r requirements.txt &&
+      python manage.py collectstatic --no-input &&
+      python manage.py migrate &&
+      python manage.py seed_demo
+    startCommand: gunicorn config.wsgi
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.5
+      - key: DJANGO_DEBUG
+        value: "0"
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: RECHARGE_WEBHOOK_SECRET
+        generateValue: true
+      - key: DEMO_MODE
+        value: "1"
+      - key: BILLING_MINUTE_SECONDS
+        value: "10"
+      - key: POSTGRES_DB
+        fromDatabase: { name: wallet-billing-db, property: database }
+      - key: POSTGRES_USER
+        fromDatabase: { name: wallet-billing-db, property: user }
+      - key: POSTGRES_PASSWORD
+        fromDatabase: { name: wallet-billing-db, property: password }
+      - key: POSTGRES_HOST
+        fromDatabase: { name: wallet-billing-db, property: host }
+      - key: POSTGRES_PORT
+        fromDatabase: { name: wallet-billing-db, property: port }
