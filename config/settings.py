@@ -2,6 +2,8 @@ import os
 import sys
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-only-insecure-key")
@@ -96,6 +98,9 @@ RECHARGE_WEBHOOK_SECRET = os.environ.get("RECHARGE_WEBHOOK_SECRET", "dev-webhook
 # The demo page plays the payment gateway, so it needs the webhook secret in the browser.
 # With this on, anyone who opens the page can credit a wallet. Only for demos with play money.
 DEMO_MODE = os.environ.get("DEMO_MODE", "1" if DEBUG else "0") == "1"
+
+if not DEBUG and (SECRET_KEY == "dev-only-insecure-key" or RECHARGE_WEBHOOK_SECRET == "dev-webhook-secret"):
+    raise ImproperlyConfigured("Set DJANGO_SECRET_KEY and RECHARGE_WEBHOOK_SECRET when DJANGO_DEBUG=0.")
 
 if "test" in sys.argv:
     PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]  # fast, tests only
