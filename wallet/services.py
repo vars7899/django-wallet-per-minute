@@ -1,5 +1,6 @@
 from django.db import transaction
 from django.db.models import F
+from django.db.models.functions import Round
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
 
@@ -10,6 +11,11 @@ from .models import Recharge, Wallet, WalletTransaction
 
 def wallet_for(user):
     return Wallet.objects.get_or_create(user=user)[0]
+
+
+def _balance_plus(amount):
+    # SQLite does decimal maths in floats. Without the rounding, 6.00 - 4 x 1.20 ends up just under 1.20.
+    return Round(F("balance") + amount, 2)
 
 
 def _record(user_id, amount, kind, reference):
@@ -28,7 +34,7 @@ def debit(user_id, amount, reference, kind=WalletTransaction.Kind.SESSION_CHARGE
     WHERE balance >= x`), so two concurrent debits can't both pass the check, and the balance
     can't go negative on any database.
     """
-    if not Wallet.objects.filter(user_id=user_id, balance__gte=amount).update(balance=F("balance") - amount):
+    if not Wallet.objects.filter(user_id=user_id, balance__gte=amount).update(balance=_balance_plus(-amount)):
         return None
     return _record(user_id, -amount, kind, reference)
 
@@ -36,7 +42,7 @@ def debit(user_id, amount, reference, kind=WalletTransaction.Kind.SESSION_CHARGE
 @transaction.atomic
 def credit(user_id, amount, reference, kind=WalletTransaction.Kind.RECHARGE):
     Wallet.objects.get_or_create(user_id=user_id)
-    Wallet.objects.filter(user_id=user_id).update(balance=F("balance") + amount)
+    Wallet.objects.filter(user_id=user_id).update(balance=_balance_plus(amount))
     return _record(user_id, amount, kind, reference)
 
 
