@@ -1,0 +1,65 @@
+{% load static %}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Billing console · per-minute consultations</title>
+  <link rel="preload" href="{% static 'fonts/archivo-100-900.woff2' %}" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="{% static 'app.css' %}">
+</head>
+<body>
+  <header class="top">
+    <div class="crumb">
+      <b>Session billing</b><span class="muted">per-minute consultations</span>
+    </div>
+    <div class="top-mid">
+      <span>1 billing minute = <b id="fact-minute"></b></span>
+      <span>Start needs <b id="fact-min"></b> in the wallet</span>
+    </div>
+    <div class="top-r">
+      <label class="tgl" title="Bill each minute as soon as it starts, like a scheduler calling the billing endpoint">
+        <input type="checkbox" id="auto-bill" checked><span class="sw" aria-hidden="true"></span>Auto-billing
+      </label>
+      <label class="tgl" title="Also show actions the state machine forbids, to see the API refuse them with 400">
+        <input type="checkbox" id="show-all"><span class="sw" aria-hidden="true"></span>Invalid actions
+      </label>
+    </div>
+  </header>
+
+  <main class="welcome" id="welcome" hidden></main>
+
+  <main class="shell" id="shell" hidden>
+    <section class="half side" id="side-USER" data-role="USER" aria-label="User side"></section>
+    <section class="half side" id="side-PROVIDER" data-role="PROVIDER" aria-label="Provider side"></section>
+
+    <section class="dock" aria-label="Brief checks and live activity">
+      <div class="dock-bar">
+        <div class="bar-checks">
+          <b class="bar-title">Brief checks</b>
+          <div class="dots" id="check-dots"></div>
+          <span class="bar-status" id="check-status"></span>
+          <button type="button" class="btn sm primary" data-do="run-all" id="run-all"></button>
+        </div>
+        <div class="bar-activity">
+          <div class="latest log-line" id="latest"><span class="s">No requests yet.</span></div>
+          <button type="button" class="btn sm" id="dock-toggle" aria-expanded="false" aria-controls="dock-body">Details<span class="count" id="log-count">0</span><i data-icon="chevron"></i></button>
+        </div>
+      </div>
+      <div class="dock-body" id="dock-body">
+        <div class="checks-pane">
+          <div class="pane-h"><span class="sub">Each check signs a fresh user in on the left and <b>dr_check</b> on the right, then plays the scenario through the API.</span></div>
+          <ol class="checks" id="checks"></ol>
+        </div>
+        <div class="activity">
+          <div class="pane-h"><span class="sub">Requests and check steps, newest first. Click a request for its JSON.</span><button type="button" class="btn sm" id="log-clear">Clear</button></div>
+          <ol class="loglist" id="log-list"><li class="empty">Nothing yet. Act on either side, or run a check.</li></ol>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+  {{ demo_config|json_script:"demo-config" }}
+  <script src="{% static 'app.js' %}"></script>
+</body>
+</html>
