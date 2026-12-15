@@ -1,0 +1,50 @@
+# https://taskfile.dev   ·   `task` = install what is missing, then start the demo
+version: '3'
+
+vars:
+  PY: .venv/bin/python
+
+tasks:
+  default:
+    cmds:
+      - task: start
+
+  deps:
+    internal: true
+    status:
+      - '{{.PY}} -c "import django, rest_framework, psycopg"'
+    cmds:
+      - test -x {{.PY}} || python3 -m venv .venv
+      - '{{.PY}} -m pip install -q -r requirements.txt'
+
+  install:
+    desc: Create .venv, install requirements, migrate and seed the demo accounts
+    deps: [deps]
+    cmds:
+      - '{{.PY}} manage.py migrate -v0'
+      - '{{.PY}} manage.py seed_demo'
+
+  start:
+    desc: 'Install if needed, then serve the demo (task start MINUTE=60 PORT=8001)'
+    deps: [install]
+    vars:
+      MINUTE: '{{.MINUTE | default "10"}}'
+      PORT: '{{.PORT | default "8000"}}'
+    env:
+      BILLING_MINUTE_SECONDS: '{{.MINUTE}}'
+    cmds:
+      - echo "Open http://127.0.0.1:{{.PORT}}/  (1 billing minute = {{.MINUTE}} s, password demo-pass-123)"
+      - '{{.PY}} manage.py runserver {{.PORT}}'
+
+  test:
+    desc: Run the test suite
+    deps: [deps]
+    cmds:
+      - '{{.PY}} manage.py test'
+
+  reset:
+    desc: Wipe all data and re-seed the demo accounts
+    deps: [deps]
+    cmds:
+      - '{{.PY}} manage.py flush --no-input'
+      - task: install
