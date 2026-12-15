@@ -1,4 +1,5 @@
 import threading
+import time
 from datetime import timedelta
 from decimal import Decimal
 from io import StringIO
@@ -211,18 +212,25 @@ class StateMachine(BillingTestCase):
         r = self.as_user.post(f"/api/sessions/{r.data['id']}/assign/", {"provider": self.provider.pk}, format="json")
         self.assertEqual((r.data["status"], r.data["provider"]), ("assigned", "dr_rao"))
 
-    def test_invalid_transitions(self):
-        self.recharge(500)
-        session_id = self.as_user.post("/api/sessions/", {"provider": self.provider.pk}, format="json").data["id"]
-        self.assertEqual(self.act(self.as_user, session_id, "start").status_code, 400)  # not accepted yet
-        self.act(self.as_provider, session_id, "accept")
-        self.assertEqual(self.act(self.as_provider, session_id, "accept").status_code, 400)  # twice
-        self.act(self.as_user, session_id, "start")
-        self.assertEqual(self.act(self.as_user, session_id, "cancel").status_code, 400)  # already running
-        self.act(self.as_user, session_id, "end")
-        self.assertEqual(self.act(self.as_user, session_id, "end").status_code, 400)  # already ended
-        r = self.as_user.post(f"/api/sessions/{session_id}/assign/", {"provider": self.provider.pk}, format="json")
-        self.assertEqual(r.status_code, 400)
+    def test_every_action_is_rejected_from_every_other_status(self):
+        allowed_from = {
+            "assign": ["unassigned"],
+            "accept": ["assigned"],
+            "decline": ["assigned"],
+            "start": ["accepted_by_provider"],
+            "end": ["in_progress"],
+            "cancel": ["unassigned", "assigned", "accepted_by_provider"],
+        }
+        for action, allowed in allowed_from.items():
+            client = self.as_provider if action in ("accept", "decline") else self.as_user
+            for status in set(ConsultationSession.Status.values) - set(allowed):
+                with self.subTest(action=action, status=status):
+                    session = ConsultationSession.objects.create(
+                        user=self.user, provider=self.provider, status=status, rate_per_minute=50, started_at=self.now
+                    )
+                    r = client.post(f"/api/sessions/{session.pk}/{action}/", {"provider": self.provider.pk}, format="json")
+                    self.assertEqual((r.status_code, r.data["code"]), (400, "invalid_transition"))
+                    session.delete()
 
     def test_provider_declines_then_user_reassigns(self):
         other = User.objects.create_user("meera", password="pw-12345678", role="PROVIDER", rate_per_minute=20)
@@ -326,6 +334,29 @@ class Billing(BillingTestCase):
         self.assertEqual(r.data["billed_minutes"], 4)
         self.assertEqual(self.balance(), Decimal("300"))
 
+    def test_fractional_rate_spends_the_whole_wallet(self):
+        for rate in ("1.20", "49.99", "99.99"):  # these drift when the database stores decimals as floats
+            with self.subTest(rate=rate):
+                user = User.objects.create_user(f"user-{rate}", password="pw-12345678")
+                self.provider.rate_per_minute = Decimal(rate)
+                self.provider.save()
+                self.recharge(str(Decimal(rate) * 5), self.client_for(user))
+                session = services.create_session(user, self.provider)
+                services.accept(session.pk, self.provider)
+                services.start(session.pk, user)
+                for _ in range(5):  # minutes 2 to 5 are paid, minute 6 can't be
+                    self.advance(MINUTE + 1)
+                    session = services.bill(session.pk)
+                self.assertEqual((session.status, session.billed_minutes), ("completed", 5))
+                self.assertEqual(self.balance(user), Decimal("0"))
+
+    def test_end_survives_a_clock_that_runs_behind(self):
+        self.recharge(500)
+        session_id = self.running_session()
+        self.advance(-3)  # "end" lands on a server whose clock is 3 seconds behind
+        r = self.act(self.as_user, session_id, "end")
+        self.assertEqual((r.status_code, r.data["talk_seconds"], r.data["billed_minutes"]), (200, 0, 1))
+
     def test_end_settles_the_started_minute(self):
         self.recharge(500)
         session_id = self.running_session()
@@ -378,6 +409,23 @@ class Billing(BillingTestCase):
 
         self.assertIn("billed 1 active session", out.getvalue())
         self.assertEqual(ConsultationSession.objects.get(pk=session_id).billed_minutes, 2)
+
+    def test_one_broken_session_does_not_stop_the_billing_run(self):
+        self.recharge(500)
+        other = User.objects.create_user("ravi", password="pw-12345678")
+        self.recharge(500, self.client_for(other))
+        broken = self.running_session()
+        healthy = services.create_session(other, self.provider).pk
+        services.accept(healthy, self.provider)
+        services.start(healthy, other)
+        ConsultationSession.objects.filter(pk=broken).update(billed_minutes=0)  # minute 1 already has a charge
+        self.advance(MINUTE + 1)
+
+        with self.assertLogs("consultations.services", "ERROR"):
+            services.bill_all_active()
+
+        self.assertEqual(ConsultationSession.objects.get(pk=healthy).billed_minutes, 2)
+        self.assertEqual(self.balance(), Decimal("450"))  # the broken one rolled back, nothing taken
 
     def test_ledger_refuses_to_charge_a_minute_twice(self):
         self.recharge(500)
@@ -447,6 +495,36 @@ class Concurrency(TransactionTestCase):
         self.assertEqual(Wallet.objects.get(user=user).balance, Decimal("400"))
         self.assertEqual(SessionCharge.objects.filter(session=session).count(), 1)
         self.assertEqual(WalletTransaction.objects.filter(kind="session_charge").count(), 1)
+
+    def test_end_waits_for_a_billing_run_on_the_same_session(self):
+        """Without the row lock, the slow billing run would save its old copy and reopen the ended session."""
+        user = User.objects.create_user("asha", password="pw-12345678")
+        session = ConsultationSession.objects.create(
+            user=user, status="in_progress", rate_per_minute=50, started_at=timezone.now(), billed_minutes=1
+        )
+        real_bill, billing = services._bill, threading.Event()
+
+        def slow_first_bill(session, now):
+            real_bill(session, now)
+            if not billing.is_set():
+                billing.set()
+                time.sleep(0.5)
+
+        def billing_run():
+            try:
+                services.bill(session.pk)
+            finally:
+                connection.close()
+
+        with mock.patch.object(services, "_bill", slow_first_bill):
+            thread = threading.Thread(target=billing_run)
+            thread.start()
+            self.assertTrue(billing.wait(5))
+            services.end(session.pk, user)
+            thread.join()
+
+        session.refresh_from_db()
+        self.assertEqual(session.status, "completed")
 
     def test_parallel_duplicate_callbacks_credit_once(self):
         user = User.objects.create_user("asha", password="pw-12345678")
